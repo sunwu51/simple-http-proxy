@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Read current version
+        id: current
+        run: |
+          version=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Read previous version
+        id: previous
+        run: |
+          if git cat-file -e "${{ github.event.before }}:pom.xml" 2>/dev/null; then
+            git show "${{ github.event.before }}:pom.xml" > /tmp/previous-pom.xml
+            version=$(mvn help:evaluate -f /tmp/previous-pom.xml -Dexpression=project.version -q -DforceStdout)
+            echo "version=${version}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stop when version is unchanged
+        if: steps.current.outputs.version == steps.previous.outputs.version
+        run: echo "pom.xml version is unchanged; skipping release."
+
+      - name: Build jar
+        if: steps.current.outputs.version != steps.previous.outputs.version
+        run: mvn -B package
+
+      - name: Create GitHub release
+        if: steps.current.outputs.version != steps.previous.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.current.outputs.version }}
+        run: |
+          tag="v${VERSION}"
+          jar="target/proxy-${VERSION}.jar"
+
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; skipping."
+            exit 0
+          fi
+
+          gh release create "${tag}" "${jar}" \
+            --title "${tag}" \
+            --notes "Release ${tag}"
